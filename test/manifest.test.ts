@@ -7,6 +7,7 @@ describe("manifest", () => {
   const m = JSON.parse(manifestJson());
 
   it("self-reports the package.json version and declares tools + routes", () => {
+    expect(m.stability).toBe("experimental");
     expect(m.version).toBe(pkg.version);
     expect(m.mcp_tools.map((t: any) => t.name).sort()).toEqual(Object.keys(TOOLS).sort());
     expect(Object.keys(TOOLS).sort()).toEqual([

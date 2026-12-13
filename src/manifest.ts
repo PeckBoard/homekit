@@ -175,6 +175,8 @@ export function manifestJson(): string {
     description: DESCRIPTION,
     version: VERSION,
     repository: REPOSITORY,
+    // Badged "Experimental" in Peckboard's plugin lists and page header.
+    stability: "experimental",
     // Pair-setup + the accessory-database read can take a minute.
     call_timeout_secs: 120,
     // The page polls devices while a pair or install runs alongside.
