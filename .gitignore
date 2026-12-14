@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.peck-build/
 src/generated/
 test/.tmp-e2e/
 test/.tmp-real-*/

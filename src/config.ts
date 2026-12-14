@@ -1,9 +1,15 @@
 // Plugin settings with their defaults applied (core returns null for unset),
 // plus the homekit-bridge token lookup.
 
-import { getSetting, execAny } from "./host";
+import { getSetting, readPath } from "./host";
 
 export const DEFAULT_BRIDGE_URL = "http://127.0.0.1:7782";
+
+/// The token file homekit-bridge's install writes, read through the granted
+/// path prefix `~/.config/homekit-bridge` (capability `paths`, read). Before
+/// 1.0 the plugin read `${XDG_CONFIG_HOME:-~/.config}/…` with a shell; a
+/// custom XDG_CONFIG_HOME now needs the `bridge_token` setting.
+export const TOKEN_FILE = "~/.config/homekit-bridge/token";
 
 export type TokenSource = "setting" | "file" | "none";
 
@@ -13,8 +19,16 @@ export interface BridgeConfig {
   token_source: TokenSource;
 }
 
+/// A setting as a trimmed string; "" when unset or when the operator's grant
+/// does not cover it (an ungranted `bridge_token` reads as unset, so the
+/// token file still works).
 function str(key: string): string {
-  const v = getSetting(key);
+  let v: unknown;
+  try {
+    v = getSetting(key);
+  } catch (_e) {
+    return "";
+  }
   return typeof v === "string" ? v.trim() : "";
 }
 
@@ -33,22 +47,27 @@ export function resolveBridgeToken(setting: string, readFile: () => string): { t
 }
 
 // Re-read at most this often, so a reinstall's new token is picked up
-// without an exec on every device poll.
+// without a host call on every device poll. Per instance (each instance of
+// the pool keeps its own copy; a stale copy lives at most this long).
 const TOKEN_FILE_TTL_MS = 30_000;
 let tokenFile: { value: string; at: number } | null = null;
 
-/// Forget the cached token file (an install may just have written it).
+/// Forget the cached token file (the page's Retry).
 export function invalidateBridgeToken(): void {
   tokenFile = null;
 }
 
-/// `${XDG_CONFIG_HOME:-~/.config}/homekit-bridge/token`, or "" when absent.
-/// The token is never logged or returned to the UI.
+/// The token file's content, or "" when it is absent, unreadable or outside
+/// the operator's grant. The token is never logged or returned to the UI.
 function readBridgeTokenFile(): string {
   const now = Date.now();
   if (tokenFile && now - tokenFile.at < TOKEN_FILE_TTL_MS) return tokenFile.value;
-  const r = execAny("sh", ["-c", 'f="${XDG_CONFIG_HOME:-$HOME/.config}/homekit-bridge/token"; [ -r "$f" ] && head -c 4096 "$f" || true'], 10);
-  const value = r.exit_code === 0 ? r.stdout.trim() : "";
+  let value = "";
+  try {
+    value = readPath(TOKEN_FILE).slice(0, 4096).trim();
+  } catch (_e) {
+    value = "";
+  }
   tokenFile = { value, at: now };
   return value;
 }

@@ -1,6 +1,7 @@
-// Zero-touch setup banner: GET setup probes homekit-bridge and starts its
-// install when it's missing; this polls while the install runs, shows a
-// non-blocking banner, and fires SETUP_CHANGED so the views re-check.
+// Setup banner: GET setup probes homekit-bridge; this shows a non-blocking
+// banner (install or update it with App Manager, a rejected token, an address
+// the plugin's grant does not cover) and fires SETUP_CHANGED so the views
+// re-check. The plugin no longer installs the bridge itself.
 
 import { h, icon, btn, toast, errText } from "./dom";
 import { get, post, appManagerLink } from "./api";
@@ -18,7 +19,7 @@ export interface SetupView {
 
 export interface Setup {
   bridge: SetupView;
-  health: { reachable: boolean; version?: string; error?: string; auth_failed?: boolean };
+  health: { reachable: boolean; version?: string; error?: string; auth_failed?: boolean; denied?: boolean };
   url: string;
   outdated?: { version: string; min: string } | null;
 }
@@ -75,14 +76,17 @@ function banner(s: Setup, retry: () => void): HTMLElement | null {
         ? "homekit-bridge can't run as a service on this host"
         : s.health.auth_failed
           ? "homekit-bridge rejected the token"
-          : b.status === "external"
-            ? `homekit-bridge isn't reachable at ${s.url}`
-            : b.upgrade
-              ? "Couldn't update homekit-bridge"
-              : "Couldn't set up homekit-bridge";
+          : s.health.denied
+            ? "Peckboard does not allow this bridge address"
+            : b.status === "external"
+              ? `homekit-bridge isn't reachable at ${s.url}`
+              : b.upgrade
+                ? "homekit-bridge needs an update"
+                : "homekit-bridge isn't running";
     const actions = h("div", { class: "row" });
+    const canInstall = b.status === "failed" && !s.health.auth_failed && !s.health.denied;
     if (b.no_node) actions.append(appManagerLink("node", "Install Node.js in App Manager"));
-    else if (b.status === "failed" && !s.health.auth_failed) actions.append(appManagerLink("homekit-bridge", "Install with App Manager"));
+    else if (canInstall) actions.append(appManagerLink("homekit-bridge", b.upgrade ? "Update with App Manager" : "Install with App Manager"));
     if (b.status === "failed" && !s.health.auth_failed) actions.append(btn("Retry", { cls: "sm primary", icon: "refresh", onClick: retry }));
     return h(
       "div",
@@ -92,7 +96,7 @@ function banner(s: Setup, retry: () => void): HTMLElement | null {
         "div",
         { class: "grow" },
         h("b", { text: title }),
-        h("p", { text: b.error || s.health.error || "The installer failed." }),
+        h("p", { text: b.error || s.health.error || "homekit-bridge isn't answering." }),
         b.no_systemd
           ? h("p", {
               text: "Start it by hand instead: homekit-bridge --token-file ~/.config/homekit-bridge/token (it listens on 127.0.0.1:7782).",

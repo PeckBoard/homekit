@@ -22,13 +22,17 @@ page, and let agents read and set them through MCP tools.
   (`peck-plugins/homekit-bridge`, contract in its `BRIDGE_API.md`). Pairings
   (keys) live in the bridge's data dir, not in Peckboard.
 
-TypeScript → esbuild → `extism-js` → `dist/plugin.wasm`, same layout as
-`print-farm`. The page UI (`ui/`) is a separate esbuild stage spliced into the
-served HTML (see `esbuild.js`).
+A Peckboard **component plugin** (TypeScript on the plugin SDK, QuickJS
+backend): `manifest.json` declares what it may do, `peck-plugin-build` turns
+`src/index.ts` into `dist/homekit.wasm`. The page UI (`ui/`) is bundled by
+`scripts/bundle-page.mjs` into a git-ignored module spliced into the served
+HTML. Stability: **experimental** (stated in the registry entry; the component
+manifest has no stability field).
 
 ```bash
-./build.sh        # npm install on first run, then dist/plugin.wasm
-npm test          # vitest (name resolution, value coercion, setup codes, tools vs a fake bridge, setup + upgrade decisions, Hue rooms/scenes)
+npm ci            # also bundles the page (prepare)
+npm test          # vitest (name resolution, value coercion, setup codes, tools vs a fake bridge, setup decisions, Hue rooms/scenes, the component entry against fake host functions)
+npm run build     # dist/homekit.wasm (needs `peck-plugin` on PATH or PECK_PLUGIN)
 npm run typecheck # plugin + ui/
 ```
 
@@ -74,49 +78,39 @@ unpaired.
 
 ## Bridge Setup
 
-On page load (and on every tool call) the plugin probes `GET /health` on the
-bridge with the token. When the bridge on the **default URL** doesn't answer,
-the plugin installs it by itself, mirroring App Manager's `homekit-bridge`
-catalog recipe (plugins can't call each other): the sha256-checked
-`homekit-bridge.mjs` release asset into `~/.local/lib/homekit-bridge`, a
-`~/.local/bin/homekit-bridge` launcher, a random token in
-`~/.config/homekit-bridge/token` (kept across reinstalls), a
-`homekit-bridge.service` systemd user unit (node by absolute path), then
-`systemctl --user enable` + `restart` and `loginctl enable-linger`. The page
-shows progress; a failure shows the installer's reason and log, a **Retry**,
-and an **Install with App Manager** link. It needs **Node.js ≥ 20** — when
-`node` is missing the banner links to App Manager to install it. Without a
-systemd user manager the banner gives the manual command. A bridge on a
-non-default `bridge_url` is never installed or touched.
-
-Override the release location with `HKB_RELEASES` in Peckboard's environment
-(default `https://github.com/PeckBoard/homekit-bridge/releases/latest/download`).
+On page load (and when a tool finds the bridge unreachable) the plugin probes
+`GET /health` on the bridge with the token. Install homekit-bridge with **App
+Manager** (app `homekit-bridge`; it needs Node.js ≥ 20, app `node`): the page's
+banner links there when the bridge on the default URL doesn't answer, and
+**Retry** probes again. Since 1.0 the plugin no longer installs the bridge
+itself: programs a component plugin runs are confined to their call and to
+granted directories, and installing a systemd user service would step outside
+that. Without a systemd user manager, start it by hand:
+`homekit-bridge --token-file ~/.config/homekit-bridge/token`.
 
 **Upgrades.** Philips Hue needs homekit-bridge **0.2.0** or newer. When the
-bridge on the default URL answers `GET /health` with an older version, the same
-installer runs again (it fetches the latest release, keeps the token and the
-pairings, and restarts the service); the banner says **Updating
-homekit-bridge…**. If the latest release is still too old, the page says so
-instead of reinstalling in a loop (Retry tries again). A bridge on a
-non-default URL is only reported as outdated.
+bridge on the default URL is older, the banner says so and links to App
+Manager; a bridge on a non-default URL is only reported as outdated.
 
-## Permissions
+## Capabilities
 
-| Permission           | Why                                                        |
-| -------------------- | ---------------------------------------------------------- |
-| `http_request`       | The homekit-bridge JSON API on loopback                    |
-| `process_exec_any`   | Read the bridge token file; install homekit-bridge         |
-| `data_store`         | Setup job state                                            |
-| `provide_mcp_tools`  | The MCP tools below                                        |
-| `user_authority`     | The authenticated page API                                 |
-| `contribute_sidebar` | The HomeKit sidebar entry                                  |
+| Capability       | Why                                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `http`           | The homekit-bridge JSON API: the origin in setting `bridge_url`, `127.0.0.1:7782` (the default), loopback |
+| `settings`       | `bridge_url`, `bridge_token`                                                                              |
+| `secrets`        | `bridge_token`                                                                                            |
+| `paths`          | Read `~/.config/homekit-bridge` (the token file the bridge's install writes)                              |
+| `user-authority` | The authenticated page API                                                                                |
+
+A bridge on another machine of the local network needs the LAN flag, which the
+plugin does not request.
 
 ## Settings
 
 | Key            | Default                           | Notes                                                                 |
 | -------------- | --------------------------------- | --------------------------------------------------------------------- |
-| `bridge_url`   | `http://127.0.0.1:7782`           | homekit-bridge daemon; only the default is auto-installed             |
-| `bridge_token` | `~/.config/homekit-bridge/token`  | secret; sent as `Authorization: Bearer`. Empty = read `${XDG_CONFIG_HOME:-~/.config}/homekit-bridge/token`; never logged or sent to the UI |
+| `bridge_url`   | `http://127.0.0.1:7782`           | homekit-bridge daemon; written only by an admin in Settings            |
+| `bridge_token` | `~/.config/homekit-bridge/token`  | secret; sent as `Authorization: Bearer`. Empty (or not granted) = read `~/.config/homekit-bridge/token` (a custom `XDG_CONFIG_HOME` needs this setting); never logged or sent to the UI |
 
 ## MCP Tools
 
@@ -161,7 +155,7 @@ names the offending input (pair form). A bridge 401 is returned as 502.
 
 | Route                                  | Bridge call                              |
 | -------------------------------------- | ---------------------------------------- |
-| `GET setup` / `POST setup/retry`       | `GET /health` (+ install job)            |
+| `GET setup` / `POST setup/retry`       | `GET /health`                            |
 | `GET devices`                          | `GET /devices`                           |
 | `GET devices/:id?refresh=1`            | `GET /devices/{id}?refresh=1`            |
 | `PUT devices/:id` `{name}`             | `PATCH /devices/{id}`                    |
@@ -181,25 +175,18 @@ names the offending input (pair form). A bridge 401 is returned as 502.
 A Hue call answered with 404 by a homekit-bridge older than 0.2.0 comes back
 as code `bridge_outdated`.
 
-## Manual End-to-End Check
+## End-to-End Checks
 
-`test/fixtures/fake-bridge.mjs` implements `BRIDGE_API.md` in memory (a lamp,
-a thermostat, an offline lock; discovery with a free and an Apple-owned plug;
-pairing accepts `111-22-333`; an unlinked Hue Bridge with 3 lights, 2 rooms, a
-zone and 5 scenes whose "link button" is `POST /_test/press-link-button`; a
-third argument `old` emulates homekit-bridge 0.1.0). `test/e2e/page-check.mjs`
-drives the real page in a scratch Peckboard with the plugin sideloaded — HomeKit
-controls, pairing, the Hue link flow (waiting, timeout + Retry, success), room
-toggle / brightness, scene recall, unlink, and the "Update homekit-bridge" state
-against an `old` fake bridge it starts itself (the link timeout makes it take
-~1 min):
-
-```bash
-./build.sh
-d=test/.tmp-e2e; rm -rf "$d"; mkdir -p "$d/data/plugins"; cp dist/plugin.wasm "$d/data/plugins/homekit.wasm"
-node test/fixtures/fake-bridge.mjs 27433 fake-token-0123456789 &
-PECKBOARD_NO_RESUME=1 PECKBOARD_BOOTSTRAP_USERNAME=hk-user PECKBOARD_BOOTSTRAP_PASSWORD=hk-password-1234 \
-  ../../target/verify/peckboard --data-dir "$d/data" --port 27431 --https-port 27432 --host 127.0.0.1 &
-node test/e2e/page-check.mjs http://127.0.0.1:27431 hk-user hk-password-1234 \
-  http://127.0.0.1:27433 fake-token-0123456789 "$d/shots"
-```
+- Peckboard's plugin smoke scenario `scripts/plugin-smoke/homekit.json` (in
+  the Peckboard repository) installs and grants the component on a scratch
+  server against a fake bridge and a scratch home directory: every capability,
+  the token file through the granted path, and a request the narrowed grant
+  refuses.
+- `test/fixtures/fake-bridge.mjs` implements `BRIDGE_API.md` in memory (a lamp,
+  a thermostat, an offline lock; discovery with a free and an Apple-owned plug;
+  pairing accepts `111-22-333`; an unlinked Hue Bridge whose "link button" is
+  `POST /_test/press-link-button`; a third argument `old` emulates
+  homekit-bridge 0.1.0). `test/e2e/page-check.mjs` drove the 0.x page through
+  the old sideloaded `plugins/homekit.wasm` and approval route; it needs the
+  registry install and `POST /api/plugins/homekit/grants` before it runs
+  against 1.0.

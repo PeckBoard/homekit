@@ -1,7 +1,7 @@
 // homekit-bridge HTTP client (peck-plugins/homekit-bridge/BRIDGE_API.md).
 // Every call carries `Authorization: Bearer <token>`; non-2xx answers become
 // a BridgeError with the bridge's `{error, code}`. The transport is injected
-// so tests run without the Extism host.
+// so tests run without the Peckboard host.
 
 import { httpRequest } from "./host";
 import type { BridgeConfig, TokenSource } from "./config";
@@ -30,6 +30,9 @@ export class BridgeError extends Error {
 export const UNREACHABLE = "bridge_unreachable";
 /// The bridge predates the Hue endpoints (older than MIN_HUE_VERSION).
 export const OUTDATED = "bridge_outdated";
+/// The operator's grant does not allow the bridge URL (Peckboard refused the
+/// request before it left).
+export const DENIED = "network_denied";
 
 /// Bridge device ids are MAC-like ("A1:B2:…"); URL-encode for path segments.
 export function encodeId(id: string): string {
@@ -48,6 +51,9 @@ export class Bridge {
       res = this.t.request({ method, url: this.cfg.url + path, headers, body: body === undefined ? undefined : JSON.stringify(body), timeoutSecs });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
+      if (/^denied\b/i.test(msg) || /\bnot granted\b|outside the grant/i.test(msg)) {
+        throw new BridgeError(403, DENIED, `Peckboard refused the request to ${this.cfg.url}: ${msg}. Allow this address for the HomeKit plugin in Settings → Plugins.`);
+      }
       if (/timed? ?out/i.test(msg)) throw new BridgeError(504, "timeout", `homekit-bridge didn't answer in ${timeoutSecs}s`);
       throw new BridgeError(502, UNREACHABLE, `homekit-bridge isn't reachable at ${this.cfg.url} — is it installed and running?`);
     }
@@ -168,6 +174,8 @@ export interface BridgeHealth {
   error?: string;
   /// It answered but refused the token (so it IS installed and running).
   auth_failed?: boolean;
+  /// Peckboard refused the request: the grant does not cover the bridge URL.
+  denied?: boolean;
 }
 
 /// Probe `GET /health`. Never throws; never echoes the token.
@@ -184,6 +192,7 @@ export function bridgeHealth(t: Transport, cfg: BridgeConfig): BridgeHealth {
   } catch (e) {
     out.error = e instanceof Error ? e.message : String(e);
     if (e instanceof BridgeError && e.status === 401) out.auth_failed = true;
+    if (e instanceof BridgeError && e.code === DENIED) out.denied = true;
   }
   return out;
 }
